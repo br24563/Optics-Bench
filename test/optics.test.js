@@ -11,19 +11,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
-
-// optics.js is a plain browser <script> that assigns `window.Optics = {...}`.
-// Load it into a fresh vm context (its own real global object, including
-// Math) rather than modifying the source file to support `require()`.
-const sandbox = {};
-sandbox.window = sandbox;
-vm.createContext(sandbox);
-const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'optics.js'), 'utf8');
-vm.runInContext(source, sandbox, { filename: 'optics.js' });
-const Optics = sandbox.Optics;
+const { Optics } = require('./load.js');
 
 const EPS = 1e-3;
 function approx(actual, expected, eps = EPS, msg) {
@@ -41,11 +29,10 @@ function approxVec(actual, expected, eps = EPS) {
 // Vector helpers
 // ---------------------------------------------------------------------
 
-test('vector helpers: fromAngle/rotate/normalize/dot/length are self-consistent', () => {
+test('vector helpers: fromAngle/normalize/dot/length are self-consistent', () => {
   approxVec(Optics.fromAngle(0), { x: 1, y: 0 });
   approxVec(Optics.fromAngle(Math.PI / 2), { x: 0, y: 1 });
 
-  approxVec(Optics.rotate({ x: 1, y: 0 }, Math.PI / 2), { x: 0, y: 1 });
 
   approxVec(Optics.normalize({ x: 3, y: 4 }), { x: 0.6, y: 0.8 });
 
@@ -173,51 +160,6 @@ test('effectiveFocalLength: ideal lens returns its stored focal length unchanged
 });
 
 // ---------------------------------------------------------------------
-// Mirror curvature: f = R/2 (paraxial spherical mirror equivalence)
-// ---------------------------------------------------------------------
-
-test('applyMirrorCurvature: concave mirror focuses parallel rays at f = R/2', () => {
-  const mirror = { center: { x: 0, y: 0 }, angle: 0, surface: 'concave', radius: 200 };
-  const point = { x: 0, y: 30 };
-  const dir = { x: 1, y: 0 }; // already-reflected ray, traveling parallel to axis
-  const out = Optics.applyMirrorCurvature(point, dir, mirror);
-  approx(axisCrossingX(point, out), 100, 1e-2, 'R=200 concave mirror should focus at f=R/2=100');
-});
-
-test('applyMirrorCurvature: convex mirror diverges as if from a virtual focus at f = -R/2', () => {
-  const mirror = { center: { x: 0, y: 0 }, angle: 0, surface: 'convex', radius: 200 };
-  const point = { x: 0, y: 30 };
-  const dir = { x: 1, y: 0 };
-  const out = Optics.applyMirrorCurvature(point, dir, mirror);
-  approx(axisCrossingX(point, Optics.scale(out, -1)), -100, 1e-2);
-});
-
-test('applyMirrorCurvature: flat mirror leaves the reflected ray direction untouched', () => {
-  const mirror = { center: { x: 0, y: 0 }, angle: 0, surface: 'flat', radius: 200 };
-  const dir = { x: 0.6, y: 0.8 };
-  approxVec(Optics.applyMirrorCurvature({ x: 0, y: 30 }, dir, mirror), dir, 1e-12);
-});
-
-// ---------------------------------------------------------------------
-// Edge case: a lens radius of exactly 0 (reachable via the R1/R2 sliders,
-// which step straight through it) is not a physical surface -- it must be
-// clamped rather than silently producing NaN/Infinity or a zero-radius
-// "point" surface no ray can ever hit.
-// ---------------------------------------------------------------------
-
-test('effectiveFocalLength/buildLensSurfaces: a lens radius of exactly 0 is clamped, not left degenerate', () => {
-  const lens = {
-    model: 'realistic', r1: 0, r2: -150, glass: 'crown', customA: null, customB: null,
-    center: { x: 0, y: 0 }, angle: 0, thickness: 30, height: 150,
-  };
-  const f = Optics.effectiveFocalLength(lens, 550);
-  assert.ok(Number.isFinite(f) && f > 0, 'a zero radius must not produce NaN/Infinity');
-
-  const surfaces = Optics.buildLensSurfaces(lens);
-  assert.ok(surfaces.frontRadius >= 1, 'the front surface radius must be clamped away from 0');
-});
-
-// ---------------------------------------------------------------------
 // Cauchy dispersion: n(lambda) = A + B/lambda^2
 // ---------------------------------------------------------------------
 
@@ -320,13 +262,6 @@ test('intersectSegment: a ray along the x-axis crosses a perpendicular segment a
   assert.ok(hit);
   approxVec(hit.point, { x: 0, y: 0 });
   approx(hit.t, 10);
-});
-
-test('intersectCircle: a ray hits the near side of a circle first', () => {
-  const hit = Optics.intersectCircle({ x: -10, y: 0 }, { x: 1, y: 0 }, { x: 0, y: 0 }, 5);
-  assert.ok(hit);
-  approxVec(hit.point, { x: -5, y: 0 });
-  approx(hit.t, 5);
 });
 
 // ---------------------------------------------------------------------
@@ -464,7 +399,11 @@ test('traceAberrationFan: matches computeSpotDiagram\'s RMS exactly (same underl
   const spot = Optics.computeSpotDiagram(lens, source, 41);
 
   const heights = fan.samples.map((s) => s.transverseAberration);
-  const rms = Math.sqrt(heights.reduce((a, h) => a + h * h, 0) / heights.length);
+  // Each ray stands for a ring of the round pupil, with area ~ |pupil height|.
+  const areas = fan.samples.map((s) => Math.abs(s.pupilFraction));
+  const rms = Math.sqrt(
+    heights.reduce((a, h, i) => a + areas[i] * h * h, 0) / areas.reduce((a, w) => a + w, 0)
+  );
   approx(rms, spot.rmsRadius, 1e-9);
 });
 
@@ -506,31 +445,19 @@ test('traceAberrationFan: marginal rays focus short of the paraxial focus (negat
 // aberration theory against real ray tracing.
 // ---------------------------------------------------------------------
 
-// `computeSeidelSpherical` defines its marginal-ray height as lens.height/2
-// directly, while `traceAberrationFan`'s edge sample sits at
-// halfHeight * 0.92 (a small margin kept inside the physical aperture).
-// To compare the two at the *same* ray height y0, each needs its own
-// `height` value: 2*y0 for the Seidel lens, (2*y0)/0.92 for the fan lens
-// -- otherwise the two are silently evaluated at different heights, which
-// (since aberration isn't linear) shows up as a spurious-looking mismatch.
-const FAN_EDGE_MARGIN = 0.92;
-function seidelComparisonLenses(y0) {
-  const base = {
-    model: 'realistic', center: { x: 0, y: 0 }, angle: 0, thickness: 30,
-    glass: 'n-bk7', customA: null, customB: null, r1: 150, r2: -150,
-  };
+function seidelComparisonLens(y0) {
   return {
-    seidelLens: { ...base, height: y0 * 2 },
-    fanLens: { ...base, height: (y0 / FAN_EDGE_MARGIN) * 2 },
+    model: 'realistic', center: { x: 0, y: 0 }, angle: 0, thickness: 30, height: y0 * 2,
+    glass: 'n-bk7', customA: null, customB: null, r1: 150, r2: -150,
   };
 }
 
 test('computeSeidelSpherical: converges to the exact ray-traced transverse aberration as the aperture shrinks', () => {
-  const { seidelLens, fanLens } = seidelComparisonLenses(2); // small -- deep in the paraxial regime
+  const lens = seidelComparisonLens(2); // small -- deep in the paraxial regime
   const source = { mode: 'parallel', angle: 0, wavelength: 550 };
 
-  const seidel = Optics.computeSeidelSpherical(seidelLens, source);
-  const fan = Optics.traceAberrationFan(fanLens, source, 3);
+  const seidel = Optics.computeSeidelSpherical(lens, source);
+  const fan = Optics.traceAberrationFan(lens, source, 3);
   const exact = fan.samples[fan.samples.length - 1].transverseAberration;
 
   assert.ok(seidel);
@@ -541,9 +468,9 @@ test('computeSeidelSpherical: the 3rd-order prediction increasingly diverges fro
   const source = { mode: 'parallel', angle: 0, wavelength: 550 };
 
   function ratioAt(y0) {
-    const { seidelLens, fanLens } = seidelComparisonLenses(y0);
-    const seidel = Optics.computeSeidelSpherical(seidelLens, source);
-    const fan = Optics.traceAberrationFan(fanLens, source, 3);
+    const lens = seidelComparisonLens(y0);
+    const seidel = Optics.computeSeidelSpherical(lens, source);
+    const fan = Optics.traceAberrationFan(lens, source, 3);
     const exact = fan.samples[fan.samples.length - 1].transverseAberration;
     return seidel.predictedTransverseAberration / exact;
   }

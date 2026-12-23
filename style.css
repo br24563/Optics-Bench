@@ -1,12 +1,15 @@
 :root {
+  color-scheme: dark;
   --bg: #0b0f14;
   --panel-bg: #10161d;
+  --field-bg: #0b1117;
   --line: #23303c;
   --text: #e7ecf2;
-  --text-dim: #93a3b3;
+  --text-dim: #9aaaba;
   --accent: #ff3b4e;   /* HeNe-laser red */
   --accent-2: #8ecbff; /* lens/coating blue */
   --accent-3: #ffd23f; /* source amber */
+  --good: #39ff88;     /* selection / real image green */
   --mono: 'IBM Plex Mono', ui-monospace, monospace;
   --display: 'Space Grotesk', system-ui, sans-serif;
 }
@@ -25,34 +28,49 @@ html, body {
 }
 
 .app {
-  height: 100%;
+  height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
 }
 
+/* ---------- header ---------- */
+
 .topbar {
-  padding: 28px 32px 12px;
+  display: flex;
+  align-items: baseline;
+  gap: 18px;
+  padding: 12px 20px;
   border-bottom: 1px solid var(--line);
 }
 
 .topbar h1 {
   font-family: var(--display);
   font-weight: 700;
-  font-size: 28px;
-  letter-spacing: 0.5px;
-  margin: 0 0 6px;
+  font-size: 21px;
+  letter-spacing: 0.3px;
+  margin: 0;
+  white-space: nowrap;
 }
 
 .tagline {
+  flex: 1;
   margin: 0;
   color: var(--text-dim);
-  font-size: 14px;
+  font-size: 13px;
 }
+
+.repo-link {
+  color: var(--accent-2);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+/* ---------- bench ---------- */
 
 .workspace {
   flex: 1;
   display: flex;
-  gap: 0;
   min-height: 0;
 }
 
@@ -60,19 +78,23 @@ html, body {
   flex: 1;
   position: relative;
   min-width: 0;
+  overflow: hidden;
 }
 
 #bench {
-  display: block;
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   cursor: grab;
+  touch-action: none;
 }
 
-#bench.panning {
-  cursor: grabbing;
-}
+#bench.over-item { cursor: move; }
+#bench.over-handle { cursor: crosshair; }
+#bench.panning { cursor: grabbing; }
 
+#bench:focus { outline: none; }
 #bench:focus-visible {
   outline: 2px solid var(--accent-2);
   outline-offset: -2px;
@@ -80,179 +102,220 @@ html, body {
 
 .hint {
   position: absolute;
-  bottom: 14px;
-  left: 16px;
+  bottom: 12px;
+  left: 14px;
   margin: 0;
+  max-width: calc(100% - 270px);
   font-size: 12px;
+  line-height: 1.5;
   color: var(--text-dim);
-  background: rgba(11, 15, 20, 0.7);
+  background: rgba(11, 15, 20, 0.8);
   padding: 6px 10px;
-  border: 1px solid var(--line);
   border-radius: 3px;
   pointer-events: none;
 }
 
+.view-controls {
+  position: absolute;
+  right: 14px;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#zoom-readout {
+  min-width: 46px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+
+/* ---------- panel ---------- */
+
 .panel {
-  width: 300px;
+  width: 330px;
   flex-shrink: 0;
   background: var(--panel-bg);
   border-left: 1px solid var(--line);
-  padding: 20px;
+  padding: 18px;
+  overflow-x: hidden;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #33475a transparent;
 }
 
 .panel-section {
-  padding-bottom: 20px;
-  margin-bottom: 20px;
+  padding-bottom: 18px;
+  margin-bottom: 18px;
   border-bottom: 1px solid var(--line);
 }
 
-.panel-section:last-child { border-bottom: none; }
+.panel-section:last-child { border-bottom: none; margin-bottom: 0; }
 
-.panel-section h2 {
+.panel-section h2, .legend summary {
   font-family: var(--display);
-  font-size: 13px;
-  text-transform: uppercase;
-  letter-spacing: 1.2px;
+  font-size: 15px;
+  font-weight: 700;
   color: var(--accent-2);
-  margin: 0 0 14px;
+  margin: 0 0 12px;
 }
+
+.section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.section-head h2 { flex: 1; margin: 0; color: var(--good); }
+.section-head button { padding: 5px 9px; font-size: 12px; }
 
 .field {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--text-dim);
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
-.field:last-child { margin-bottom: 0; }
-
-/* A label + slider + number-input trio: the qualitative slider on the left,
-   an exact quantitative value on the right, always in sync. */
+/* A label over a slider + number input: the slider for feel, the number for
+   exact values, always in sync. */
 .field-pair {
   display: grid;
-  grid-template-columns: 1fr 62px;
-  column-gap: 10px;
-  row-gap: 6px;
-  margin-bottom: 14px;
-  font-size: 13px;
+  grid-template-columns: 1fr 72px;
+  align-items: center;
+  gap: 4px 12px;
+  margin-bottom: 12px;
+  font-size: 12.5px;
   color: var(--text-dim);
 }
 
-.field-pair span { grid-column: 1 / span 2; }
+.field-pair label { grid-column: 1 / span 2; }
+.field-pair em { font-style: normal; opacity: 0.75; }
+.field-pair em::before { content: '· '; }
 
-.field-pair.disabled { opacity: 0.4; }
-
-.checkbox-field {
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
+.field-xy {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 12px;
   font-size: 12.5px;
-  line-height: 1.4;
+  color: var(--text-dim);
 }
 
-.checkbox-field input[type="checkbox"] {
+.field-xy label { flex: 1 1 0; display: flex; flex-direction: column; justify-content: space-between; gap: 6px; }
+.field-xy label:last-child { flex-grow: 1.7; }
+
+.checkbox-field {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12.5px;
+  color: var(--text);
+  margin: 2px 0 14px;
+  cursor: pointer;
+}
+
+.checkbox-field input {
   width: 16px;
   height: 16px;
+  margin: 0;
   accent-color: var(--accent);
   flex-shrink: 0;
 }
 
-.unit {
-  color: var(--text);
-  font-weight: 500;
-}
-
-select, input[type="range"] {
+input[type="range"] {
   width: 100%;
+  margin: 0;
   accent-color: var(--accent);
 }
 
-select {
-  background: #0d1319;
-  color: var(--text);
-  border: 1px solid var(--line);
-  border-radius: 3px;
-  padding: 6px 8px;
-  font-family: var(--mono);
-}
-
-input[type="number"] {
+select, input[type="number"] {
   width: 100%;
-  background: #0d1319;
+  min-width: 0;
+  background: var(--field-bg);
   color: var(--text);
   border: 1px solid var(--line);
   border-radius: 3px;
-  padding: 5px 6px;
+  padding: 6px 7px;
   font-family: var(--mono);
   font-size: 12.5px;
-  text-align: right;
 }
 
-input[type="number"]:disabled,
-input[type="range"]:disabled {
-  opacity: 0.4;
+input[type="number"] { text-align: right; }
+
+select:focus-visible, input:focus-visible, button:focus-visible, summary:focus-visible, a:focus-visible {
+  outline: 2px solid var(--accent-2);
+  outline-offset: 1px;
 }
 
-#lens-ideal-controls, #lens-realistic-controls,
-#lens-controls, #mirror-controls, #prism-controls {
-  padding-top: 4px;
-}
+/* ---------- buttons ---------- */
 
 .toolbar {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
   gap: 8px;
-  align-items: center;
+  margin-top: 8px;
 }
 
-.zoom-readout {
-  min-width: 42px;
-  text-align: center;
-  font-size: 13px;
-  color: var(--text-dim);
-}
+.toolbar.thirds { grid-template-columns: repeat(3, 1fr); }
 
 button {
   font-family: var(--mono);
-  font-size: 13px;
+  font-size: 12.5px;
+  white-space: nowrap;
   background: #14202b;
   color: var(--text);
   border: 1px solid var(--line);
   border-radius: 3px;
-  padding: 8px 12px;
+  padding: 7px 8px;
   cursor: pointer;
-  transition: border-color 0.15s ease, color 0.15s ease;
 }
 
-button:hover { border-color: var(--accent-2); color: var(--accent-2); }
-button:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+button:hover:not(:disabled) { border-color: var(--accent-2); color: var(--accent-2); }
+button.danger:hover:not(:disabled) { border-color: var(--accent); color: #ff7a88; }
+button:disabled { opacity: 0.4; cursor: default; }
+button.wide { width: 100%; margin-bottom: 12px; }
 
-button.danger:hover { border-color: var(--accent); color: var(--accent); }
+/* ---------- text and readouts ---------- */
+
+.note, .status, .warning {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-dim);
+  margin: 0 0 12px;
+}
+
+.note:empty, .status:empty, .warning:empty { display: none; }
+.status { margin: 10px 0 0; color: var(--accent-2); }
+.status.error { color: #ff7a88; }
+.warning { color: var(--accent-3); }
 
 .readout {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0;
   font-size: 12.5px;
-  color: var(--accent-2);
-  margin: 10px 0 0;
-  white-space: pre-line;
-  line-height: 1.6;
-  border-top: 1px solid var(--line);
-  padding-top: 10px;
+  line-height: 1.45;
 }
 
-.plot-label {
-  font-size: 11px;
+.readout dt { color: var(--text-dim); }
+.readout dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+
+figure { margin: 16px 0 0; }
+
+figcaption {
+  font-size: 12px;
   color: var(--text-dim);
-  margin: 0 0 4px;
+  margin-bottom: 5px;
 }
 
-#ray-fan-canvas, #lsa-canvas {
+figure canvas {
   display: block;
   width: 100%;
-  height: 120px;
-  margin-bottom: 12px;
+  height: 150px;
   border-radius: 3px;
 }
 
@@ -260,62 +323,44 @@ button.danger:hover { border-color: var(--accent); color: var(--accent); }
   width: 100%;
   border-collapse: collapse;
   font-size: 11.5px;
+  margin-top: 16px;
 }
 
 .rx-table caption {
-  caption-side: top;
   text-align: left;
   color: var(--text-dim);
-  font-size: 11px;
-  margin-bottom: 6px;
+  font-size: 12px;
+  margin-bottom: 4px;
 }
 
 .rx-table th, .rx-table td {
   text-align: right;
-  padding: 3px 6px;
+  padding: 4px 0 4px 6px;
   border-bottom: 1px solid var(--line);
-  white-space: nowrap;
 }
 
-.rx-table th:first-child, .rx-table td:first-child {
-  text-align: left;
-}
+.rx-table th { font-weight: 400; color: var(--text-dim); }
+.rx-table th:first-child, .rx-table td:first-child { text-align: left; padding-left: 0; }
+
+.legend summary { cursor: pointer; margin: 0; }
 
 .legend p {
   font-size: 12.5px;
   line-height: 1.55;
   color: var(--text-dim);
-  margin: 0 0 10px;
+  margin: 12px 0 0;
 }
 
-.legend summary {
-  cursor: pointer;
-  font-family: var(--display);
-  font-size: 13px;
-  text-transform: uppercase;
-  letter-spacing: 1.2px;
-  color: var(--accent-2);
-}
+.legend strong { color: var(--text); font-weight: 500; }
 
-.footer {
-  padding: 10px 32px;
-  border-top: 1px solid var(--line);
-  font-size: 12px;
-  color: var(--text-dim);
-}
-
-.footer a { color: var(--accent-2); }
+/* ---------- small screens ---------- */
 
 @media (max-width: 760px) {
   .workspace { flex-direction: column; }
-  /* In row layout (desktop) flex-shrink:0 correctly keeps the panel at a
-     fixed width while canvas-wrap absorbs remaining space. In column
-     layout that same flex-shrink:0 has no height constraint to shrink
-     against, so the panel silently overflows past its allotted space
-     instead of scrolling -- override it to a proper flexible, shrinkable
-     column item (min-height:0 is required for it to shrink below its
-     content size at all) so overflow-y:auto can actually do its job here
-     too. */
+  .canvas-wrap { flex: 0 0 48%; }
+  /* min-height: 0 lets the panel shrink below its content and scroll. */
   .panel { width: 100%; flex: 1 1 0; min-height: 0; border-left: none; border-top: 1px solid var(--line); }
-  .canvas-wrap { height: 60vh; flex: none; }
+  .topbar { padding: 10px 14px; justify-content: space-between; }
+  .tagline, .hint { display: none; }
+  button { padding: 9px 8px; }
 }

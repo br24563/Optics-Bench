@@ -1,584 +1,508 @@
 // render.js
-// Everything that touches the canvas 2D context lives here. optics.js knows
+// Everything that touches a canvas 2D context lives here. optics.js knows
 // nothing about pixels; this file knows nothing about ray-tracing rules
-// beyond the points/values it's handed.
+// beyond the geometry and values it's handed.
+//
+// Scene drawing happens in world units (mm) under a pan/zoom transform, but
+// line widths, markers and text are sized in *screen* pixels via `px`, so the
+// bench stays legible at any zoom.
 
-const COLORS = {
-  bg: '#0b0f14',
-  grid: '#1b2733',
-  gridDot: '#26364a',
-  ray: '#ff3b4e',
-  rayGlow: 'rgba(255, 59, 78, 0.35)',
-  lens: '#8ecbff',
-  lensFill: 'rgba(142, 203, 255, 0.06)',
-  mirror: '#e7ecf2',
-  mirrorBack: '#0b0f14',
-  prism: '#c9a6ff',
-  prismFill: 'rgba(201, 166, 255, 0.08)',
-  source: '#ffd23f',
-  selected: '#39ff88',
-  axis: 'rgba(142, 203, 255, 0.22)',
-  opticalAxis: 'rgba(255, 210, 63, 0.35)',
-  imageReal: '#39ff88',
-  imageVirtual: 'rgba(57, 255, 136, 0.5)',
-};
+(function () {
+  const COLORS = {
+    bg: '#0b0f14',
+    grid: '#16202a',
+    hole: '#2a3b4d',
+    lens: '#8ecbff',
+    mirror: '#e7ecf2',
+    prism: '#c9a6ff',
+    selected: '#39ff88',
+    axis: 'rgba(255, 210, 63, 0.4)',
+    imageReal: '#39ff88',
+    imageVirtual: 'rgba(57, 255, 136, 0.65)',
+    text: '#d5dee7',
+    dim: '#93a3b3',
+    amber: '#ffd23f',
+  };
+  const MONO = '"IBM Plex Mono", ui-monospace, monospace';
+  const HOLE_SPACING = 25; // mm, the standard metric optical-breadboard pitch
 
-const GRID_SPACING = 28;
+  let view = { zoom: 1, pan: { x: 0, y: 0 }, width: 0, height: 0 };
+  let labels = [];
+  const px = (n) => n / view.zoom;
 
-function drawBreadboard(ctx, width, height, panX = 0, panY = 0, zoom = 1) {
-  ctx.fillStyle = COLORS.bg;
-  ctx.fillRect(0, 0, width, height);
-
-  // The grid is drawn in screen space (cheap, always fills the canvas) but
-  // offset by the pan and scaled by the zoom so it reads as a fixed
-  // world-space pattern scrolling/scaling underneath a moving, zooming
-  // viewport, rather than a static screen overlay.
-  const spacing = GRID_SPACING * zoom;
-  if (spacing < 6) return; // too dense to read -- just show the background
-
-  const offsetX = ((panX % spacing) + spacing) % spacing;
-  const offsetY = ((panY % spacing) + spacing) % spacing;
-
-  ctx.strokeStyle = COLORS.grid;
-  ctx.lineWidth = 1;
-  for (let x = offsetX; x < width; x += spacing) {
+  function strokePolyline(ctx, points, closed) {
     ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, height);
-    ctx.stroke();
-  }
-  for (let y = offsetY; y < height; y += spacing) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(width, y);
-    ctx.stroke();
+    points.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+    if (closed) ctx.closePath();
   }
 
-  ctx.fillStyle = COLORS.gridDot;
-  const dotRadius = Math.max(0.8, 1.6 * zoom);
-  for (let x = offsetX; x < width; x += spacing) {
-    for (let y = offsetY; y < height; y += spacing) {
+  // ---------- frame setup ----------
+
+  // Starts a frame: clears, draws the breadboard, and leaves the context in
+  // world coordinates until endFrame().
+  function beginFrame(ctx, nextView) {
+    view = nextView;
+    labels = [];
+    ctx.save();
+    drawBreadboard(ctx);
+    ctx.translate(view.pan.x, view.pan.y);
+    ctx.scale(view.zoom, view.zoom);
+    ctx.lineJoin = 'round';
+  }
+
+  function endFrame(ctx) {
+    ctx.restore();
+    drawRuler(ctx);
+    drawLabels(ctx);
+  }
+
+  function drawBreadboard(ctx) {
+    const { width, height, pan, zoom } = view;
+    ctx.fillStyle = COLORS.bg;
+    ctx.fillRect(0, 0, width, height);
+
+    let spacing = HOLE_SPACING * zoom;
+    while (spacing < 14) spacing *= 4;
+    const startX = ((pan.x % spacing) + spacing) % spacing;
+    const startY = ((pan.y % spacing) + spacing) % spacing;
+
+    ctx.strokeStyle = COLORS.grid;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = startX; x < width; x += spacing) { ctx.moveTo(x, 0); ctx.lineTo(x, height); }
+    for (let y = startY; y < height; y += spacing) { ctx.moveTo(0, y); ctx.lineTo(width, y); }
+    ctx.stroke();
+
+    const r = Math.min(3, Math.max(1, 1.5 * zoom));
+    ctx.fillStyle = COLORS.hole;
+    ctx.beginPath();
+    for (let x = startX; x < width; x += spacing) {
+      for (let y = startY; y < height; y += spacing) {
+        ctx.moveTo(x + r, y);
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+      }
+    }
+    ctx.fill();
+  }
+
+  // Rounds up to 1, 2 or 5 times a power of ten.
+  function niceStep(minimum) {
+    const power = 10 ** Math.floor(Math.log10(minimum));
+    return [1, 2, 5, 10].map((m) => m * power).find((s) => s >= minimum);
+  }
+
+  const RULER_HEIGHT = 22;
+
+  // Screen-fixed ruler along the top edge, in mm along the bench.
+  function drawRuler(ctx) {
+    const { width, pan, zoom } = view;
+    ctx.fillStyle = 'rgba(16, 22, 29, 0.92)';
+    ctx.fillRect(0, 0, width, RULER_HEIGHT);
+    ctx.strokeStyle = 'rgba(255, 210, 63, 0.35)';
+    ctx.lineWidth = 1;
+
+    const major = niceStep(70 / zoom);
+    const minor = major / 5;
+    ctx.font = `10px ${MONO}`;
+    ctx.fillStyle = 'rgba(255, 210, 63, 0.75)';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.beginPath();
+    for (let i = Math.floor(-pan.x / zoom / minor); ; i++) {
+      const x = Math.round(i * minor * zoom + pan.x) + 0.5;
+      if (x > width) break;
+      const isMajor = i % 5 === 0;
+      ctx.moveTo(x, RULER_HEIGHT);
+      ctx.lineTo(x, RULER_HEIGHT - (isMajor ? 12 : 5));
+      if (isMajor) ctx.fillText(`${Number((i * minor).toFixed(2))}${i === 0 ? ' mm' : ''}`, x + 4, RULER_HEIGHT - 9);
+    }
+    ctx.moveTo(0, RULER_HEIGHT - 0.5);
+    ctx.lineTo(width, RULER_HEIGHT - 0.5);
+    ctx.stroke();
+  }
+
+  function drawOpticalAxis(ctx, axisY, highlight) {
+    const minX = -view.pan.x / view.zoom, maxX = minX + view.width / view.zoom;
+    ctx.strokeStyle = highlight ? COLORS.selected : COLORS.axis;
+    ctx.lineWidth = px(highlight ? 2 : 1.25);
+    ctx.setLineDash([px(12), px(5), px(2), px(5)]);
+    ctx.beginPath();
+    ctx.moveTo(minX, axisY);
+    ctx.lineTo(maxX, axisY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // ---------- labels ----------
+  // Queued while drawing, placed last, in screen space: always the same size,
+  // on top of the rays, nudged apart when they would overlap.
+
+  function addLabel(x, y, text, { color = COLORS.text, below = false } = {}) {
+    labels.push({ x: x * view.zoom + view.pan.x, y: y * view.zoom + view.pan.y, text, color, below });
+  }
+
+  function drawLabels(ctx) {
+    ctx.font = `11.5px ${MONO}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const height = 18;
+    const placed = [];
+    for (const label of labels) {
+      const w = ctx.measureText(label.text).width + 12;
+      if (label.x + w / 2 < 0 || label.x - w / 2 > view.width || label.y < 0 || label.y > view.height) continue;
+      const step = label.below ? height + 2 : -(height + 2);
+      const x = Math.max(w / 2 + 4, Math.min(view.width - w / 2 - 4, label.x));
+      let y = Math.max(RULER_HEIGHT + height, label.y + (label.below ? 16 : -16));
+      const clashes = () => placed.some((p) => Math.abs(p.x - x) < (p.w + w) / 2 && Math.abs(p.y - y) < height);
+      for (let tries = 0; tries < 6 && clashes(); tries++) y += step;
+      placed.push({ x, y, w });
+      ctx.fillStyle = 'rgba(11, 15, 20, 0.78)';
+      ctx.fillRect(x - w / 2, y - height / 2, w, height);
+      ctx.fillStyle = label.color;
+      ctx.fillText(label.text, x, y + 0.5);
+    }
+    ctx.textBaseline = 'alphabetic';
+  }
+
+  function labelAbove(points, text, color) {
+    const top = Math.min(...points.map((p) => p.y));
+    const xs = points.map((p) => p.x);
+    addLabel((Math.min(...xs) + Math.max(...xs)) / 2, top - px(8), text, { color });
+  }
+
+  // ---------- rays ----------
+
+  /**
+   * @param {Array<{color:string, paths:Array}>} groups polylines sharing a color
+   * @param {boolean} additive mix like light, so overlapping colors of a white
+   *   beam really look white until something separates them
+   */
+  function drawRays(ctx, groups, additive) {
+    ctx.save();
+    if (additive) ctx.globalCompositeOperation = 'lighter';
+    // Spread the same total brightness over however many colors are mixed.
+    const glow = additive ? 1.2 / groups.length : 0.22;
+    const core = additive ? Math.min(0.75, 11 / groups.length) : 0.95;
+    for (const { color, paths } of groups) {
       ctx.beginPath();
-      ctx.arc(x, y, dotRadius, 0, Math.PI * 2);
+      for (const points of paths) points.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = glow;
+      ctx.lineWidth = px(5);
+      ctx.stroke();
+      ctx.globalAlpha = core;
+      ctx.lineWidth = px(1.4);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Dashed back-projections showing where diverging light appears to come from.
+  function drawVirtualRays(ctx, lines, color) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.45;
+    ctx.lineWidth = px(1);
+    ctx.setLineDash([px(4), px(5)]);
+    ctx.beginPath();
+    for (const { from, to } of lines) { ctx.moveTo(from.x, from.y); ctx.lineTo(to.x, to.y); }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // ---------- elements ----------
+
+  const signed = (mm) => `${mm > 0 ? '+' : '\u2212'}${Math.abs(mm) < 1000 ? Math.abs(mm).toFixed(0) : (Math.abs(mm) / 1000).toFixed(1) + 'k'}`;
+
+  function drawElement(ctx, el, { selected, hovered, wavelength }) {
+    const outline = Optics.elementOutline(el);
+    if (el.kind === 'mirror') drawMirror(ctx, el, outline, selected, hovered);
+    else if (el.kind === 'prism') drawGlass(ctx, outline, selected ? COLORS.selected : COLORS.prism, '201, 166, 255', hovered);
+    else if (el.model === 'realistic') drawGlass(ctx, outline, selected ? COLORS.selected : COLORS.lens, '142, 203, 255', hovered);
+    else drawIdealLens(ctx, el, selected, hovered);
+
+    const color = selected ? COLORS.selected : COLORS.text;
+    if (el.kind === 'lens') {
+      const { f, H, Hp } = Optics.cardinalPoints(el, wavelength);
+      if (selected && isFinite(f)) drawFocalPoints(ctx, el, f, H, Hp);
+      const power = isFinite(f) ? `f = ${signed(f)} mm` : 'no power';
+      labelAbove(outline.points, el.model === 'realistic' ? `${Optics.glassLabel(el.glass)}  ${power}` : power, color);
+    } else if (el.kind === 'mirror') {
+      const f = Optics.mirrorFocalLength(el);
+      labelAbove(outline.points, isFinite(f) ? `${el.surface} mirror  f = ${signed(f)} mm` : 'flat mirror', color);
+    } else {
+      labelAbove(outline.points, `${el.apexAngle}\u00B0 prism  ${Optics.glassLabel(el.glass)}`, color);
+    }
+  }
+
+  function drawGlass(ctx, outline, color, rgb, hovered) {
+    strokePolyline(ctx, outline.points, true);
+    ctx.fillStyle = `rgba(${rgb}, ${hovered ? 0.2 : 0.12})`;
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = px(2);
+    ctx.stroke();
+  }
+
+  // Textbook thin-lens symbol: a line with arrowheads at each end, pointing
+  // outward for a converging lens and inward for a diverging one. The heads
+  // hug the aperture edge so a ray that just misses the lens doesn't appear to
+  // pass through part of it.
+  function drawIdealLens(ctx, lens, selected, hovered) {
+    const color = selected ? COLORS.selected : COLORS.lens;
+    const axis = Optics.fromAngle(lens.angle);
+    const tangent = { x: -axis.y, y: axis.x };
+    const head = px(9), overlap = px(2);
+
+    ctx.strokeStyle = ctx.fillStyle = color;
+    ctx.lineWidth = px(hovered ? 4 : 3);
+    for (const side of [1, -1]) {
+      const out = Optics.scale(tangent, side);
+      const edge = Optics.add(lens.center, Optics.scale(out, lens.height / 2));
+      ctx.beginPath();
+      ctx.moveTo(lens.center.x, lens.center.y);
+      ctx.lineTo(edge.x, edge.y);
+      ctx.stroke();
+
+      const converging = lens.focalLength > 0;
+      const tip = Optics.add(edge, Optics.scale(out, converging ? head - overlap : -overlap));
+      const base = Optics.add(tip, Optics.scale(out, converging ? -head : head));
+      ctx.beginPath();
+      ctx.moveTo(tip.x, tip.y);
+      ctx.lineTo(base.x + axis.x * px(5), base.y + axis.y * px(5));
+      ctx.lineTo(base.x - axis.x * px(5), base.y - axis.y * px(5));
+      ctx.closePath();
       ctx.fill();
     }
   }
-}
 
-// minWorldX/maxWorldX describe the visible world-space range (which shifts
-// as the camera pans) so the axis and its ruler ticks always span exactly
-// what's on screen, with tick labels reading true world coordinates.
-function drawOpticalAxis(ctx, minWorldX, maxWorldX, axisY, isSnapping) {
-  ctx.strokeStyle = isSnapping ? COLORS.selected : COLORS.opticalAxis;
-  ctx.lineWidth = isSnapping ? 2 : 1.5;
-  ctx.setLineDash([10, 6]);
-  ctx.beginPath();
-  ctx.moveTo(minWorldX, axisY);
-  ctx.lineTo(maxWorldX, axisY);
-  ctx.stroke();
-  ctx.setLineDash([]);
+  // Focal points F (front) and F' (back), measured from the principal planes.
+  function drawFocalPoints(ctx, lens, f, H, Hp) {
+    const axis = Optics.fromAngle(lens.angle);
+    ctx.strokeStyle = COLORS.lens;
+    ctx.lineWidth = px(1.5);
+    for (const [z, name] of [[H - f, 'F'], [Hp + f, 'F\u2032']]) {
+      const p = Optics.add(lens.center, Optics.scale(axis, z));
+      const r = px(4);
+      ctx.beginPath();
+      ctx.moveTo(p.x - r, p.y - r); ctx.lineTo(p.x + r, p.y + r);
+      ctx.moveTo(p.x - r, p.y + r); ctx.lineTo(p.x + r, p.y - r);
+      ctx.stroke();
+      addLabel(p.x, p.y, name, { color: COLORS.lens, below: true });
+    }
+  }
 
-  // Ruler ticks every 50mm (the bench treats 1 world unit as 1mm — see
-  // README "Units" section) so drag distances have a physical reference.
-  ctx.strokeStyle = 'rgba(255, 210, 63, 0.25)';
-  ctx.font = '10px "IBM Plex Mono", monospace';
-  ctx.fillStyle = 'rgba(255, 210, 63, 0.45)';
-  const start = Math.floor(minWorldX / 50) * 50;
-  for (let x = start; x < maxWorldX; x += 50) {
+  // Hatching marks the back of the mirror, as in a textbook diagram.
+  function drawMirror(ctx, mirror, { points }, selected, hovered) {
+    const axis = Optics.fromAngle(mirror.angle);
+    const tangent = { x: -axis.y, y: axis.x };
+    const hatch = Optics.add(Optics.scale(axis, -px(7)), Optics.scale(tangent, px(5)));
+
+    ctx.strokeStyle = 'rgba(231, 236, 242, 0.35)';
+    ctx.lineWidth = px(1);
     ctx.beginPath();
-    ctx.moveTo(x, axisY - 4);
-    ctx.lineTo(x, axisY + 4);
+    let sinceLast = Infinity;
+    points.forEach((p, i) => {
+      if (i) {
+        const previous = points[i - 1];
+        const run = Optics.length(Optics.sub(p, previous));
+        // Walk each outline piece, dropping a hatch stroke every 8 pixels.
+        for (let s = 0; s < run; s += px(1)) {
+          if (sinceLast >= 8) {
+            const q = Optics.add(previous, Optics.scale(Optics.sub(p, previous), s / run));
+            ctx.moveTo(q.x, q.y);
+            ctx.lineTo(q.x + hatch.x, q.y + hatch.y);
+            sinceLast = 0;
+          }
+          sinceLast++;
+        }
+      }
+    });
     ctx.stroke();
-    if (Math.round(x) % 100 === 0) ctx.fillText(`${Math.round(x)}mm`, x + 3, axisY - 7);
+
+    strokePolyline(ctx, points, false);
+    ctx.strokeStyle = selected ? COLORS.selected : COLORS.mirror;
+    ctx.lineWidth = px(hovered ? 4 : 3);
+    ctx.stroke();
   }
 
-  ctx.font = '11px "IBM Plex Mono", monospace';
-  ctx.fillStyle = 'rgba(255, 210, 63, 0.55)';
-  ctx.fillText('optical axis — drag to reposition (1 unit = 1mm)', minWorldX + 10, axisY - 12);
-}
+  // ---------- source ----------
 
-function drawRayPath(ctx, points, color) {
-  if (points.length < 2) return;
-  const rayColor = color || COLORS.ray;
+  function drawSource(ctx, source, selected) {
+    const { x, y } = source.position;
+    const dir = Optics.fromAngle((source.angle * Math.PI) / 180);
+    const perp = { x: -dir.y, y: dir.x };
+    const color = source.whiteLight ? '#ffffff' : Optics.wavelengthToRGB(source.wavelength);
 
-  ctx.strokeStyle = rayColor;
-  ctx.globalAlpha = 0.28;
-  ctx.lineWidth = 5;
-  ctx.lineJoin = 'round';
-  ctx.beginPath();
-  ctx.moveTo(points[0].x, points[0].y);
-  for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
-  ctx.stroke();
-  ctx.globalAlpha = 1;
-
-  ctx.strokeStyle = rayColor;
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(points[0].x, points[0].y);
-  for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
-  ctx.stroke();
-}
-
-function drawAxisLine(ctx, el) {
-  const axis = Optics.fromAngle(el.angle);
-  const p1 = Optics.add(el.center, Optics.scale(axis, -40));
-  const p2 = Optics.add(el.center, Optics.scale(axis, 40));
-  ctx.strokeStyle = COLORS.axis;
-  ctx.lineWidth = 1;
-  ctx.setLineDash([4, 4]);
-  ctx.beginPath();
-  ctx.moveTo(p1.x, p1.y);
-  ctx.lineTo(p2.x, p2.y);
-  ctx.stroke();
-  ctx.setLineDash([]);
-}
-
-function drawLabel(ctx, center, axis, text, dy) {
-  const offset = { x: -axis.y, y: axis.x };
-  const p = Optics.add(center, Optics.scale(offset, dy || 26));
-  ctx.font = '11px "IBM Plex Mono", monospace';
-  ctx.fillStyle = 'rgba(230, 238, 246, 0.7)';
-  ctx.textAlign = 'center';
-  ctx.fillText(text, p.x, p.y);
-}
-
-// ---------- lens ----------
-
-function drawLens(ctx, lens, isSelected) {
-  if (lens.model === 'realistic') drawRealisticLens(ctx, lens, isSelected);
-  else drawIdealLens(ctx, lens, isSelected);
-
-  drawAxisLine(ctx, lens);
-  const modelLabel = lens.model === 'realistic' ? 'Snell\u2019s law' : 'ideal thin lens';
-  drawLabel(ctx, lens.center, Optics.fromAngle(lens.angle), modelLabel, 26);
-}
-
-// Standard textbook lens symbol: a straight line with arrowheads at each
-// end. Converging (f > 0) lenses flare their arrowheads outward; diverging
-// (f < 0) lenses point them inward — the same convention used in optics
-// textbooks, so the symbol itself tells you the lens type at a glance.
-//
-// Both cases draw *only* a solid arrowhead -- no stem -- with its
-// edge-hugging end biting a couple pixels past the aperture edge, so it
-// reads as one continuous shape fused to the lens's vertical stroke,
-// with no seam and no disconnected tail. That also keeps the decoration
-// from extending far beyond the true aperture: a ray that misses the
-// lens (just outside the aperture) travels in the same narrow band a
-// long stem used to occupy, so minimizing that overlap keeps such a ray
-// from visually grazing through the arrow without refracting there.
-function drawIdealLens(ctx, lens, isSelected) {
-  const axis = Optics.fromAngle(lens.angle);
-  const tangent = { x: -axis.y, y: axis.x };
-  const halfHeight = lens.height / 2;
-  const converging = lens.focalLength > 0;
-  const color = isSelected ? COLORS.selected : COLORS.lens;
-
-  const top = Optics.add(lens.center, Optics.scale(tangent, halfHeight));
-  const bottom = Optics.add(lens.center, Optics.scale(tangent, -halfHeight));
-
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.moveTo(top.x, top.y);
-  ctx.lineTo(bottom.x, bottom.y);
-  ctx.stroke();
-
-  const topOutward = tangent;
-  const bottomOutward = Optics.scale(tangent, -1);
-
-  if (converging) {
-    drawOutwardArrowhead(ctx, top, topOutward, color);
-    drawOutwardArrowhead(ctx, bottom, bottomOutward, color);
-  } else {
-    drawInwardArrowhead(ctx, top, Optics.scale(topOutward, -1), color);
-    drawInwardArrowhead(ctx, bottom, Optics.scale(bottomOutward, -1), color);
-  }
-
-  drawFocalTicks(ctx, lens.center, axis, Math.abs(lens.focalLength));
-  drawLabel(ctx, lens.center, axis, `f = ${lens.focalLength > 0 ? '+' : ''}${Math.round(lens.focalLength)}mm`, -18);
-}
-
-const LENS_ARROW_HEAD = 9;
-const LENS_ARROW_WIDTH = 8;
-const LENS_ARROW_OVERLAP = 2; // how far the edge-hugging end bites past the edge, for a seamless join
-
-// A solid, filled arrowhead with its apex at `tip`, pointing in `dir`
-// (its base sits `LENS_ARROW_HEAD` behind the tip, opposite `dir`).
-function fillArrowhead(ctx, tip, dir, color) {
-  const base = Optics.sub(tip, Optics.scale(dir, LENS_ARROW_HEAD));
-  const perp = { x: -dir.y, y: dir.x };
-  const left = Optics.add(base, Optics.scale(perp, LENS_ARROW_WIDTH / 2));
-  const right = Optics.add(base, Optics.scale(perp, -LENS_ARROW_WIDTH / 2));
-
-  ctx.beginPath();
-  ctx.moveTo(tip.x, tip.y);
-  ctx.lineTo(left.x, left.y);
-  ctx.lineTo(right.x, right.y);
-  ctx.closePath();
-  ctx.fillStyle = color;
-  ctx.fill();
-}
-
-// Converging: base hugs the aperture edge (biting slightly past it), tip
-// flares outward -- the same shape as the diverging arrowhead below, just
-// with the pointed end facing the other way.
-function drawOutwardArrowhead(ctx, edgePoint, outwardDir, color) {
-  const tip = Optics.add(edgePoint, Optics.scale(outwardDir, LENS_ARROW_HEAD - LENS_ARROW_OVERLAP));
-  fillArrowhead(ctx, tip, outwardDir, color);
-}
-
-// Diverging: tip hugs the aperture edge (biting slightly past it), base
-// flares outward, pointed end facing inward.
-function drawInwardArrowhead(ctx, edgePoint, inwardDir, color) {
-  const tip = Optics.add(edgePoint, Optics.scale(inwardDir, LENS_ARROW_OVERLAP));
-  fillArrowhead(ctx, tip, inwardDir, color);
-}
-
-// Realistic lens: each surface is drawn as a true circular arc, parametrized
-// by its own angle (not by projecting toward a point that might not even be
-// reachable on that circle — the bug that caused runaway shapes for small
-// radii). The arc is capped at a sane fraction of its radius; beyond that,
-// a flat rim closes the gap out to the full aperture height, so a small
-// radius on a tall lens gets a believable "edge" instead of an absurd bulge.
-// Both surfaces share one safe aperture height, found by sampling the gap
-// between them, so a strongly-curved pair can never cross into each other.
-function drawRealisticLens(ctx, lens, isSelected) {
-  const s = Optics.buildLensSurfaces(lens);
-  const tangent = { x: -s.axis.y, y: s.axis.x };
-  const halfHeight = lens.height / 2;
-  const safeHeight = computeSafeAperture(lens, s, halfHeight);
-
-  const front = buildSurfaceOutline(s.frontCenter, lens.r1, s.frontVertex, lens.center, tangent, halfHeight, safeHeight);
-  const back = buildSurfaceOutline(s.backCenter, lens.r2, s.backVertex, lens.center, tangent, halfHeight, safeHeight);
-
-  // One closed path all the way around — front bottom-to-top, then back
-  // top-to-bottom — used for both the fill and the stroke, so the flat
-  // rim edges at top and bottom get outlined too, not just filled.
-  const traceClosedPath = () => {
+    if (source.mode === 'parallel') {
+      // The emitting aperture, as wide as the beam it sends out.
+      const half = source.rayCount === 1 ? 0 : source.beamWidth / 2;
+      ctx.strokeStyle = selected ? COLORS.selected : 'rgba(231, 236, 242, 0.6)';
+      ctx.lineWidth = px(4);
+      ctx.beginPath();
+      ctx.moveTo(x - perp.x * (half + px(5)), y - perp.y * (half + px(5)));
+      ctx.lineTo(x + perp.x * (half + px(5)), y + perp.y * (half + px(5)));
+      ctx.stroke();
+    }
+    ctx.fillStyle = color;
     ctx.beginPath();
-    ctx.moveTo(front[0].x, front[0].y);
-    for (const p of front) ctx.lineTo(p.x, p.y);
-    for (let i = back.length - 1; i >= 0; i--) ctx.lineTo(back[i].x, back[i].y);
-    ctx.closePath();
-  };
+    ctx.arc(x, y, px(6.5), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = selected ? COLORS.selected : 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = px(2);
+    ctx.beginPath();
+    ctx.arc(x, y, px(11), 0, Math.PI * 2);
+    ctx.stroke();
 
-  traceClosedPath();
-  const gradient = ctx.createLinearGradient(s.frontVertex.x, s.frontVertex.y, s.backVertex.x, s.backVertex.y);
-  gradient.addColorStop(0, 'rgba(142, 203, 255, 0.03)');
-  gradient.addColorStop(0.5, COLORS.lensFill);
-  gradient.addColorStop(1, 'rgba(142, 203, 255, 0.03)');
-  ctx.fillStyle = gradient;
-  ctx.fill();
-
-  traceClosedPath();
-  ctx.strokeStyle = isSelected ? COLORS.selected : COLORS.lens;
-  ctx.lineWidth = 3;
-  ctx.lineJoin = 'round';
-  ctx.stroke();
-
-  const f = Optics.effectiveFocalLength(lens, 550);
-  if (isFinite(f)) drawFocalTicks(ctx, lens.center, s.axis, Math.abs(f));
-  drawLabel(ctx, lens.center, s.axis, Optics.glassLabel(lens.glass), -18);
-}
-
-// Samples the gap between the front and back surfaces from the axis
-// outward, and returns the largest half-height (up to the aperture and an
-// 85%-of-radius cap on each surface) at which the two surfaces are still
-// separated by a minimum clearance. Works regardless of which surface is
-// convex/concave/flat-ish, since it just measures the actual gap directly
-// rather than assuming a particular monotonic formula.
-function computeSafeAperture(lens, s, halfHeight) {
-  const MIN_GAP = 2;
-  const halfThickness = lens.thickness / 2;
-  const upperBound = Math.min(halfHeight, Math.abs(lens.r1) * 0.85, Math.abs(lens.r2) * 0.85);
-  const steps = 40;
-  let safe = 0;
-  for (let i = 0; i <= steps; i++) {
-    const tau = (upperBound * i) / steps;
-    const frontOffset = surfaceAxialOffset(tau, lens.r1, -halfThickness);
-    const backOffset = surfaceAxialOffset(tau, lens.r2, halfThickness);
-    if (backOffset - frontOffset < MIN_GAP) break;
-    safe = tau;
+    const extent = source.mode === 'parallel' && source.rayCount > 1 ? Math.abs(perp.y) * (source.beamWidth / 2) : 0;
+    const kind = source.whiteLight ? 'white light' : `${source.wavelength} nm`;
+    addLabel(x, y + extent + px(10), kind, { below: true, color: selected ? COLORS.selected : COLORS.text });
   }
-  return safe;
-}
 
-// Axial (along-axis) position of a surface at tangential height `tau`,
-// relative to the lens center, for a surface with signed radius `radius`
-// whose vertex sits at `baseOffset` along the axis.
-function surfaceAxialOffset(tau, radius, baseOffset) {
-  const absR = Math.abs(radius);
-  const ratio = Math.min(1, tau / absR);
-  const oneMinusCos = 1 - Math.sqrt(Math.max(0, 1 - ratio * ratio));
-  return baseOffset + radius * oneMinusCos;
-}
+  // Grip for rotating the selection.
+  function drawRotateHandle(ctx, center, handle) {
+    ctx.strokeStyle = ctx.fillStyle = COLORS.selected;
+    ctx.lineWidth = px(1);
+    ctx.setLineDash([px(3), px(3)]);
+    ctx.beginPath();
+    ctx.moveTo(center.x, center.y);
+    ctx.lineTo(handle.x, handle.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(handle.x, handle.y, px(5.5), 0, Math.PI * 2);
+    ctx.fillStyle = COLORS.bg;
+    ctx.fill();
+    ctx.lineWidth = px(2);
+    ctx.stroke();
+  }
 
-function buildSurfaceOutline(surfaceCenter, radius, vertex, elCenter, tangent, halfHeight, safeHeight) {
-  const vertexDir = Optics.normalize(Optics.sub(vertex, surfaceCenter));
-  const absR = Math.abs(radius);
-  const thetaMax = Math.asin(Math.min(1, safeHeight / absR));
+  // ---------- image markers ----------
 
-  const segments = 20;
-  const arcPoints = [];
-  for (let i = 0; i <= segments; i++) {
-    const theta = -thetaMax + (2 * thetaMax * i) / segments;
-    arcPoints.push({
-      x: surfaceCenter.x + absR * (Math.cos(theta) * vertexDir.x + Math.sin(theta) * tangent.x),
-      y: surfaceCenter.y + absR * (Math.cos(theta) * vertexDir.y + Math.sin(theta) * tangent.y),
+  function drawImageMarker(ctx, point, { real, label }) {
+    const color = real ? COLORS.imageReal : COLORS.imageVirtual;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = px(1.75);
+    ctx.setLineDash(real ? [] : [px(4), px(4)]);
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, px(8), 0, Math.PI * 2);
+    ctx.moveTo(point.x, point.y - px(15));
+    ctx.lineTo(point.x, point.y + px(15));
+    ctx.stroke();
+    ctx.setLineDash([]);
+    if (label) addLabel(point.x, point.y - px(12), label, { color });
+  }
+
+  // ---------- aberration plots ----------
+
+  // Sizes a small plot canvas to its CSS box at full device resolution.
+  function preparePlot(canvas) {
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth || 260, h = canvas.clientHeight || 130;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#0d1319';
+    ctx.fillRect(0, 0, w, h);
+    return { ctx, w, h };
+  }
+
+  function formatLength(mm) {
+    const size = Math.abs(mm);
+    if (size === 0) return '0';
+    if (size >= 1) return `${mm.toFixed(size < 10 ? 2 : 1)} mm`;
+    if (size >= 1e-3) return `${(mm * 1e3).toPrecision(3)} \u00B5m`;
+    return `${(mm * 1e6).toPrecision(2)} nm`;
+  }
+
+  /**
+   * @param {{series:Array<{points:Array<[number,number]>, color:string, dash?:Array}>,
+   *   xMax:number, yMax:number, xLabel:string, yLabel:string, xText:string, yText:string, note?:string}} plot
+   *   Both axes run from -max to +max with zero in the middle.
+   */
+  function drawPlot(canvas, plot) {
+    const { ctx, w, h } = preparePlot(canvas);
+    const left = 20, right = 8, top = 16, bottom = 28;
+    const plotW = w - left - right, plotH = h - top - bottom;
+    const X = (v) => left + (1 + v / plot.xMax) * (plotW / 2);
+    const Y = (v) => top + (1 - v / plot.yMax) * (plotH / 2);
+
+    ctx.strokeStyle = 'rgba(147, 163, 179, 0.18)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (const f of [-1, -0.5, 0.5, 1]) {
+      ctx.moveTo(X(f * plot.xMax), top); ctx.lineTo(X(f * plot.xMax), h - bottom);
+      ctx.moveTo(left, Y(f * plot.yMax)); ctx.lineTo(w - right, Y(f * plot.yMax));
+    }
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255, 210, 63, 0.4)';
+    ctx.beginPath();
+    ctx.moveTo(X(0), top); ctx.lineTo(X(0), h - bottom);
+    ctx.moveTo(left, Y(0)); ctx.lineTo(w - right, Y(0));
+    ctx.stroke();
+
+    ctx.font = `10px ${MONO}`;
+    ctx.fillStyle = COLORS.dim;
+    ctx.textAlign = 'left';
+    ctx.fillText(`\u2212${plot.xText}`, left, h - bottom + 11);
+    ctx.fillText(`\u00B1${plot.yText}`, left, top - 5);
+    ctx.textAlign = 'right';
+    ctx.fillText(`+${plot.xText}`, w - right, h - bottom + 11);
+    if (plot.note) ctx.fillText(plot.note, w - right, top - 5);
+    ctx.textAlign = 'center';
+    ctx.fillText(plot.xLabel, left + plotW / 2, h - 4);
+    ctx.save();
+    ctx.translate(11, top + plotH / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillText(plot.yLabel, 0, 0);
+    ctx.restore();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(left, top - 1, plotW, plotH + 2);
+    ctx.clip();
+    for (const { points, color, dash } of plot.series) {
+      strokePolyline(ctx, points.map(([x, y]) => ({ x: X(x), y: Y(y) })), false);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.75;
+      ctx.setLineDash(dash || []);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  const peak = (values) => Math.max(1e-9, ...values.map(Math.abs));
+
+  // Transverse ray aberration on the paraxial image plane against pupil height.
+  // A perfect lens is a flat line; the S-curve is spherical aberration.
+  function drawRayFanPlot(canvas, fan, seidel) {
+    const points = fan.samples.map((s) => [s.pupilFraction, s.transverseAberration]);
+    const yMax = peak(points.map((p) => p[1]));
+    const series = [{ points, color: COLORS.lens }];
+    if (seidel) {
+      const cubic = points.map(([p]) => [p, seidel.predictedTransverseAberration * p ** 3]);
+      series.unshift({ points: cubic, color: COLORS.amber, dash: [4, 3] });
+    }
+    drawPlot(canvas, {
+      series, xMax: 1, yMax, xText: '1', yText: formatLength(yMax),
+      xLabel: 'pupil height', yLabel: '\u0394Y', note: seidel ? 'dashed: 3rd order' : '',
     });
   }
 
-  const bottomCorner = Optics.add(elCenter, Optics.scale(tangent, -halfHeight));
-  const topCorner = Optics.add(elCenter, Optics.scale(tangent, halfHeight));
-  return [bottomCorner, ...arcPoints, topCorner];
-}
-
-function drawFocalTicks(ctx, center, axis, f) {
-  for (const sign of [1, -1]) {
-    const p = Optics.add(center, Optics.scale(axis, sign * f));
-    ctx.strokeStyle = COLORS.axis;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(p.x - 5, p.y - 5);
-    ctx.lineTo(p.x + 5, p.y + 5);
-    ctx.moveTo(p.x - 5, p.y + 5);
-    ctx.lineTo(p.x + 5, p.y - 5);
-    ctx.stroke();
-  }
-}
-
-// ---------- mirror ----------
-
-function drawMirror(ctx, mirror, isSelected) {
-  const { a, b } = Optics.elementEndpoints(mirror);
-  const axis = Optics.fromAngle(mirror.angle);
-
-  ctx.strokeStyle = COLORS.mirrorBack;
-  ctx.lineWidth = 6;
-  ctx.beginPath();
-  ctx.moveTo(a.x - axis.x * 3, a.y - axis.y * 3);
-  ctx.lineTo(b.x - axis.x * 3, b.y - axis.y * 3);
-  ctx.stroke();
-
-  const bulge = mirror.surface === 'concave' ? -10 : mirror.surface === 'convex' ? 10 : 0;
-
-  ctx.strokeStyle = isSelected ? COLORS.selected : COLORS.mirror;
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.moveTo(a.x, a.y);
-  if (bulge === 0) {
-    ctx.lineTo(b.x, b.y);
-  } else {
-    ctx.quadraticCurveTo(mirror.center.x + axis.x * bulge, mirror.center.y + axis.y * bulge, b.x, b.y);
-  }
-  ctx.stroke();
-
-  drawAxisLine(ctx, mirror);
-  const label = mirror.surface === 'flat' ? 'flat mirror' : `${mirror.surface} mirror, R = ${Math.round(mirror.radius)}mm`;
-  drawLabel(ctx, mirror.center, axis, label);
-}
-
-// ---------- prism ----------
-
-function drawPrism(ctx, prism, isSelected) {
-  const { apex, face1, face2 } = Optics.buildPrismFaces(prism);
-
-  ctx.beginPath();
-  ctx.moveTo(apex.x, apex.y);
-  ctx.lineTo(face1.b.x, face1.b.y);
-  ctx.lineTo(face2.b.x, face2.b.y);
-  ctx.closePath();
-  ctx.fillStyle = COLORS.prismFill;
-  ctx.fill();
-  ctx.strokeStyle = isSelected ? COLORS.selected : COLORS.prism;
-  ctx.lineWidth = 3;
-  ctx.stroke();
-
-  drawAxisLine(ctx, prism);
-  drawLabel(ctx, prism.center, Optics.fromAngle(prism.angle), `${prism.apexAngle}\u00B0 prism \u2014 ${Optics.glassLabel(prism.glass)}`, -18);
-}
-
-// ---------- source ----------
-
-function drawSource(ctx, source, isSelected) {
-  const color = source.whiteLight ? '#ffffff' : Optics.wavelengthToRGB(source.wavelength);
-  ctx.fillStyle = isSelected ? COLORS.selected : color;
-  ctx.beginPath();
-  ctx.arc(source.position.x, source.position.y, 7, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(source.position.x, source.position.y, 12, 0, Math.PI * 2);
-  ctx.stroke();
-
-  const label = source.whiteLight ? 'white light' : `${source.mode}, ${source.wavelength}nm`;
-  drawLabel(ctx, source.position, Optics.fromAngle(source.angle), label);
-}
-
-// ---------- image-formation marker ----------
-
-function drawImageMarker(ctx, source, lens, info) {
-  if (!info.valid || info.parallel) return;
-  const axis = Optics.fromAngle(lens.angle);
-  const raw = Optics.dot(Optics.sub(source.position, lens.center), axis);
-  const sideSign = raw >= 0 ? -1 : 1; // image forms on the opposite side from the source
-  const imagePoint = Optics.add(lens.center, Optics.scale(axis, sideSign * info.imageDistance));
-
-  ctx.strokeStyle = info.real ? COLORS.imageReal : COLORS.imageVirtual;
-  ctx.lineWidth = 2;
-  ctx.setLineDash(info.real ? [] : [5, 5]);
-  ctx.beginPath();
-  ctx.arc(imagePoint.x, imagePoint.y, 8, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(imagePoint.x, imagePoint.y - 16);
-  ctx.lineTo(imagePoint.x, imagePoint.y + 16);
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  ctx.font = '11px "IBM Plex Mono", monospace';
-  ctx.fillStyle = info.real ? COLORS.imageReal : COLORS.imageVirtual;
-  ctx.textAlign = 'center';
-  ctx.fillText(info.real ? 'real image' : 'virtual image', imagePoint.x, imagePoint.y - 22);
-}
-
-// ---------- aberration analysis plots (ray fan / LSA) ----------
-// Small dedicated-canvas plots in the style of a lens-design tool's ray
-// aberration fan and longitudinal spherical aberration charts.
-
-function clearPlot(ctx, w, h) {
-  ctx.clearRect(0, 0, w, h);
-  ctx.fillStyle = '#0d1319';
-  ctx.fillRect(0, 0, w, h);
-}
-
-function drawPlotFrame(ctx, w, h, pad, xLabel, yLabel) {
-  ctx.strokeStyle = 'rgba(147, 163, 179, 0.35)';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(pad, pad, w - 2 * pad, h - 2 * pad);
-  ctx.font = '9px "IBM Plex Mono", monospace';
-  ctx.fillStyle = 'rgba(147, 163, 179, 0.7)';
-  ctx.textAlign = 'center';
-  ctx.fillText(xLabel, w / 2, h - 3);
-  ctx.save();
-  ctx.translate(9, h / 2);
-  ctx.rotate(-Math.PI / 2);
-  ctx.fillText(yLabel, 0, 0);
-  ctx.restore();
-}
-
-function drawPlotPlaceholder(ctx, w, h, text) {
-  ctx.fillStyle = 'rgba(147, 163, 179, 0.55)';
-  ctx.font = '10.5px "IBM Plex Mono", monospace';
-  ctx.textAlign = 'center';
-  ctx.fillText(text, w / 2, h / 2 + 3);
-}
-
-// Ray aberration fan: transverse ray aberration (ΔY, µm) at the paraxial
-// image plane vs. normalized pupil coordinate (Pᵧ, -1..1) -- the classic
-// lens-design "ray fan" plot. A perfect (unaberrated) lens plots as a flat
-// line at ΔY=0; the bow shape here is real spherical aberration.
-function drawRayFanPlot(canvas, fan) {
-  const ctx = canvas.getContext('2d');
-  const w = canvas.width, h = canvas.height;
-  clearPlot(ctx, w, h);
-  const pad = 20;
-  drawPlotFrame(ctx, w, h, pad, 'pupil coordinate (Pᵧ)', 'ΔY (µm)');
-
-  if (!fan) {
-    drawPlotPlaceholder(ctx, w, h, 'no real image to analyze');
-    return;
+  // Where each ray crosses the axis, relative to the paraxial focus, plotted
+  // with pupil height vertical as lens-design programs do.
+  function drawLSAPlot(canvas, fan) {
+    const points = fan.samples.map((s) => [s.longitudinalAberration, s.pupilFraction]);
+    const xMax = peak(points.map((p) => p[0]));
+    drawPlot(canvas, {
+      series: [{ points, color: COLORS.prism }], xMax, yMax: 1, xText: formatLength(xMax), yText: '1',
+      xLabel: 'focus shift', yLabel: 'pupil height',
+    });
   }
 
-  const values = fan.samples.map((s) => s.transverseAberration * 1000); // mm -> µm
-  const maxAbs = Math.max(1e-6, ...values.map(Math.abs));
-  const plotW = w - 2 * pad, plotH = h - 2 * pad;
-  const xOf = (p) => pad + ((p + 1) / 2) * plotW;
-  const yOf = (v) => pad + plotH / 2 - (v / maxAbs) * (plotH / 2 - 4);
-
-  ctx.strokeStyle = 'rgba(255, 210, 63, 0.4)';
-  ctx.setLineDash([3, 3]);
-  ctx.beginPath();
-  ctx.moveTo(pad, yOf(0));
-  ctx.lineTo(w - pad, yOf(0));
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  ctx.strokeStyle = COLORS.lens;
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  fan.samples.forEach((s, i) => {
-    const x = xOf(s.pupilFraction), y = yOf(s.transverseAberration * 1000);
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
-  ctx.stroke();
-
-  ctx.fillStyle = 'rgba(230, 238, 246, 0.55)';
-  ctx.font = '9px "IBM Plex Mono", monospace';
-  ctx.textAlign = 'right';
-  ctx.fillText(`±${maxAbs.toFixed(1)}µm full scale`, w - pad - 2, pad + 10);
-}
-
-// Longitudinal spherical aberration (LSA): each ray's own focus shift from
-// the paraxial focus (mm) vs. the pupil coordinate it passed through
-// (Pᵧ, -1..1, plotted vertically per lens-design convention). Marginal
-// rays bowing toward negative LSA is the classic signature of undercorrected
-// spherical aberration in a simple converging lens.
-function drawLSAPlot(canvas, fan) {
-  const ctx = canvas.getContext('2d');
-  const w = canvas.width, h = canvas.height;
-  clearPlot(ctx, w, h);
-  const pad = 20;
-  drawPlotFrame(ctx, w, h, pad, 'LSA (mm)', 'pupil (Pᵧ)');
-
-  if (!fan) {
-    drawPlotPlaceholder(ctx, w, h, 'no real image to analyze');
-    return;
-  }
-
-  const lsas = fan.samples.map((s) => s.longitudinalAberration);
-  const maxAbs = Math.max(1e-6, ...lsas.map(Math.abs));
-  const plotW = w - 2 * pad, plotH = h - 2 * pad;
-  const xOf = (v) => pad + plotW / 2 + (v / maxAbs) * (plotW / 2 - 4);
-  const yOf = (p) => pad + ((1 - p) / 2) * plotH; // +pupil plots toward the top
-
-  ctx.strokeStyle = 'rgba(255, 210, 63, 0.4)';
-  ctx.setLineDash([3, 3]);
-  ctx.beginPath();
-  ctx.moveTo(xOf(0), pad);
-  ctx.lineTo(xOf(0), h - pad);
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  ctx.strokeStyle = COLORS.prism;
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  fan.samples.forEach((s, i) => {
-    const x = xOf(s.longitudinalAberration), y = yOf(s.pupilFraction);
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
-  ctx.stroke();
-
-  ctx.fillStyle = 'rgba(230, 238, 246, 0.55)';
-  ctx.font = '9px "IBM Plex Mono", monospace';
-  ctx.textAlign = 'right';
-  ctx.fillText(`±${maxAbs.toFixed(2)}mm full scale`, w - pad - 2, pad + 10);
-}
-
-window.Render = {
-  COLORS,
-  drawBreadboard,
-  drawOpticalAxis,
-  drawRayPath,
-  drawLens,
-  drawMirror,
-  drawPrism,
-  drawSource,
-  drawImageMarker,
-  drawRayFanPlot,
-  drawLSAPlot,
-};
+  window.Render = {
+    RULER_HEIGHT, beginFrame, endFrame, drawOpticalAxis, drawRays, drawVirtualRays, drawElement, drawSource,
+    drawRotateHandle, drawImageMarker, drawRayFanPlot, drawLSAPlot, formatLength,
+  };
+})();

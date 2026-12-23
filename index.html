@@ -4,290 +4,283 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Optical Bench — interactive ray tracer</title>
-  <link rel="stylesheet" href="style.css" />
+  <meta name="description" content="A draggable ray-tracing optics bench: lenses, mirrors and prisms with exact Snell's-law refraction, aberration plots and real glass data." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b0f14'/%3E%3Cpath d='M2 9L16 6L30 16L16 26L2 23' fill='none' stroke='%23ff3b4e' stroke-width='2'/%3E%3Cpath d='M16 3Q22 16 16 29Q10 16 16 3Z' fill='%238ecbff33' stroke='%238ecbff' stroke-width='2'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <div class="app">
     <header class="topbar">
-      <h1>Optical&nbsp;Bench</h1>
-      <p class="tagline">A draggable, physically-real ray tracer — ideal &amp; Snell's-law lenses, curved mirrors, and a dispersive prism, right in the browser.</p>
+      <h1>Optical Bench</h1>
+      <p class="tagline">Drag lenses, mirrors and prisms; every ray is retraced live.</p>
+      <a class="repo-link" href="https://github.com/br24563/Optics-Bench" target="_blank" rel="noopener">Source on GitHub</a>
     </header>
 
     <main class="workspace">
       <div class="canvas-wrap">
-        <canvas id="bench" tabindex="0" role="application" aria-label="Optical bench canvas. Click the source, an element, or the optical axis to select it. Use arrow keys to nudge the selection, Delete to remove an element, Escape to deselect. Scroll or use +/- to zoom."></canvas>
-        <p class="hint">Drag empty space to pan the bench, scroll (or +/−) to zoom. Drag the source, elements, or the axis to move them — elements snap onto the axis near it. Click anything to edit it precisely on the right, or use arrow keys to nudge the current selection (hold Shift to move faster).</p>
+        <canvas id="bench" tabindex="0" role="application" aria-label="Optical bench. Press left or right bracket to step through the source and elements, arrow keys to move the selection, comma and period to rotate it, Delete to remove it, Escape to deselect, plus and minus to zoom, and 0 to fit the view."></canvas>
+        <div class="view-controls" role="group" aria-label="View">
+          <button id="zoom-out" aria-label="Zoom out">−</button>
+          <span id="zoom-readout">100%</span>
+          <button id="zoom-in" aria-label="Zoom in">+</button>
+          <button id="fit-view">Fit view</button>
+        </div>
+        <p class="hint">Drag to move · round handle to rotate · empty space to pan · scroll to zoom</p>
       </div>
 
-      <aside class="panel">
+      <aside class="panel" aria-label="Controls">
         <section class="panel-section">
-          <h2>Toolbar</h2>
-          <div class="toolbar">
+          <label class="field">
+            Example setups
+            <select id="example-select">
+              <option value="" disabled hidden>Your own setup</option>
+            </select>
+          </label>
+          <p class="note" id="example-note"></p>
+          <div class="toolbar thirds">
             <button id="add-lens">+ Lens</button>
             <button id="add-mirror">+ Mirror</button>
             <button id="add-prism">+ Prism</button>
-            <button id="reset-view">Reset view</button>
-            <button id="delete-selected" class="danger">Delete selected</button>
           </div>
-          <div class="toolbar" style="margin-top: 8px;">
-            <button id="zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
-            <span class="zoom-readout" id="zoom-readout">100%</span>
-            <button id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
-          </div>
-          <div class="toolbar" style="margin-top: 8px;">
-            <button id="save-scene">Save scene…</button>
-            <button id="load-scene">Load scene…</button>
+          <div class="toolbar">
+            <button id="undo" title="Undo (Ctrl+Z)">Undo</button>
+            <button id="redo" title="Redo (Ctrl+Y)">Redo</button>
+            <button id="save-scene">Save…</button>
+            <button id="load-scene">Load…</button>
             <input type="file" id="load-scene-file" accept="application/json,.json" hidden />
           </div>
-          <p class="readout" id="scene-io-status" hidden></p>
-        </section>
-
-        <section class="panel-section">
-          <h2>Source</h2>
-          <label class="field">
-            Mode
-            <select id="source-mode">
-              <option value="point">Point (diverging fan)</option>
-              <option value="parallel">Parallel (collimated beam)</option>
-            </select>
-          </label>
-
-          <label class="field-pair" id="ray-count-row">
-            <span>Rays</span>
-            <input type="range" id="ray-count" min="3" max="41" step="2" value="11" />
-            <input type="number" id="ray-count-num" min="3" max="41" step="2" value="11" />
-          </label>
-
-          <label class="field-pair" id="spread-row">
-            <span>Fan spread (°)</span>
-            <input type="range" id="source-spread" min="5" max="180" value="40" />
-            <input type="number" id="source-spread-num" min="5" max="180" value="40" />
-          </label>
-
-          <label class="field-pair" id="width-row" hidden>
-            <span>Beam width (mm)</span>
-            <input type="range" id="source-width" min="20" max="400" value="140" />
-            <input type="number" id="source-width-num" min="20" max="400" value="140" />
-          </label>
-
-          <label class="field-pair">
-            <span>Aim angle (°)</span>
-            <input type="range" id="source-angle" min="-180" max="180" value="0" />
-            <input type="number" id="source-angle-num" min="-180" max="180" value="0" />
-          </label>
-
-          <label class="field-pair" id="wavelength-row">
-            <span>Wavelength (nm)</span>
-            <input type="range" id="source-wavelength" min="380" max="700" value="632" />
-            <input type="number" id="source-wavelength-num" min="380" max="700" value="632" />
-          </label>
-
-          <label class="field checkbox-field">
-            <input type="checkbox" id="source-white" />
-            Simulate white light (traces 7 wavelengths as a single clean beam — try it through the prism)
-          </label>
+          <p class="status" id="scene-io-status" role="status"></p>
         </section>
 
         <section class="panel-section" id="element-controls" hidden>
-          <h2 id="element-title">Selected element</h2>
-
-          <div class="field-pair">
-            <span>Position (mm)</span>
-            <input type="number" id="el-x" />
-            <input type="number" id="el-y" />
+          <div class="section-head">
+            <h2 id="element-title">Lens</h2>
+            <button id="duplicate-selected">Duplicate</button>
+            <button id="delete-selected" class="danger">Delete</button>
           </div>
 
-          <label class="field-pair">
-            <span>Angle (°)</span>
-            <input type="range" id="el-angle" min="-180" max="180" value="0" />
-            <input type="number" id="el-angle-num" min="-180" max="180" value="0" />
-          </label>
-
-          <!-- LENS -->
-          <div id="lens-controls" hidden>
-            <label class="field-pair">
-              <span>Aperture height (mm)</span>
-              <input type="range" id="el-lens-height" min="40" max="320" step="5" value="90" />
-              <input type="number" id="el-lens-height-num" min="40" max="320" step="5" value="90" />
-            </label>
-
+          <div id="lens-controls">
             <label class="field">
               Ray model
-              <select id="el-lens-model">
+              <select id="lens-model">
                 <option value="ideal">Ideal thin lens</option>
-                <option value="realistic">Realistic (Snell's law)</option>
+                <option value="realistic">Real glass (Snell's law)</option>
               </select>
             </label>
-
             <div id="lens-ideal-controls">
               <label class="field">
                 Type
-                <select id="el-lens-type">
-                  <option value="converging">Converging (convex)</option>
-                  <option value="diverging">Diverging (concave)</option>
+                <select id="lens-type">
+                  <option value="converging">Converging (f &gt; 0)</option>
+                  <option value="diverging">Diverging (f &lt; 0)</option>
                 </select>
               </label>
-              <label class="field-pair">
-                <span>Focal length (mm)</span>
-                <input type="range" id="el-focal" min="20" max="400" step="5" value="140" />
-                <input type="number" id="el-focal-num" min="20" max="400" step="5" value="140" />
-              </label>
+            <div class="field-pair">
+              <label for="lens-focal-num">Focal length, magnitude (mm)</label>
+              <input type="range" id="lens-focal" min="20" max="500" step="5" aria-label="Focal length, magnitude (mm)" />
+              <input type="number" id="lens-focal-num" min="20" max="500" step="5" />
             </div>
-
-            <div id="lens-realistic-controls" hidden>
-              <label class="field">
-                Glass
-                <select id="el-glass">
-                  <optgroup label="Real glass (Schott Sellmeier catalog)">
-                    <option value="n-bk7">N-BK7 (n≈1.517, V≈64.2)</option>
-                    <option value="n-bak4">N-BAK4 (n≈1.569, V≈55.9)</option>
-                    <option value="n-sf11">N-SF11 (n≈1.785, V≈25.7)</option>
-                    <option value="n-sf6">N-SF6 (n≈1.805, V≈25.4)</option>
-                    <option value="fused-silica">Fused silica (n≈1.458, V≈67.8)</option>
-                  </optgroup>
-                  <optgroup label="Demo glass (exaggerated dispersion, for visibility)">
-                    <option value="crown">Crown glass (BK7-like)</option>
-                    <option value="flint">Flint glass (more dispersive)</option>
-                  </optgroup>
-                  <option value="custom">Custom Cauchy coefficients</option>
-                </select>
-              </label>
-              <div id="lens-custom-glass" class="field-pair" hidden>
-                <span>A / B (μm²)</span>
-                <input type="number" id="el-custom-a" min="1" step="0.001" value="1.50" />
-                <input type="number" id="el-custom-b" min="0" step="0.0005" value="0.0042" />
-              </div>
-              <label class="field-pair">
-                <span>R1 — front (mm)</span>
-                <input type="range" id="el-r1" min="-400" max="400" step="5" value="150" />
-                <input type="number" id="el-r1-num" min="-400" max="400" step="5" value="150" />
-              </label>
-              <label class="field-pair">
-                <span>R2 — back (mm)</span>
-                <input type="range" id="el-r2" min="-400" max="400" step="5" value="-150" />
-                <input type="number" id="el-r2-num" min="-400" max="400" step="5" value="-150" />
-              </label>
-              <label class="field-pair">
-                <span>Center thickness (mm)</span>
-                <input type="range" id="el-thickness" min="4" max="80" step="2" value="30" />
-                <input type="number" id="el-thickness-num" min="4" max="80" step="2" value="30" />
-              </label>
-              <p class="readout" id="lens-effective-f"></p>
             </div>
-          </div>
-
-          <!-- MIRROR -->
-          <div id="mirror-controls" hidden>
-            <label class="field">
-              Surface
-              <select id="el-mirror-surface">
-                <option value="flat">Flat</option>
-                <option value="concave">Concave (converging)</option>
-                <option value="convex">Convex (diverging)</option>
-              </select>
-            </label>
-            <label class="field-pair" id="mirror-radius-row" hidden>
-              <span>Radius of curvature (mm)</span>
-              <input type="range" id="el-mirror-radius" min="40" max="600" step="10" value="240" />
-              <input type="number" id="el-mirror-radius-num" min="40" max="600" step="10" value="240" />
-            </label>
-          </div>
-
-          <!-- PRISM -->
-          <div id="prism-controls" hidden>
-            <label class="field-pair">
-              <span>Apex angle (°)</span>
-              <input type="range" id="el-prism-apex" min="20" max="90" value="65" />
-              <input type="number" id="el-prism-apex-num" min="20" max="90" value="65" />
-            </label>
-            <label class="field-pair">
-              <span>Face length (mm)</span>
-              <input type="range" id="el-prism-height" min="60" max="240" step="5" value="120" />
-              <input type="number" id="el-prism-height-num" min="60" max="240" step="5" value="120" />
-            </label>
+            <div id="lens-realistic-controls">
             <label class="field">
               Glass
-              <select id="el-prism-glass">
-                <optgroup label="Real glass (Schott Sellmeier catalog)">
-                  <option value="n-bk7">N-BK7 (n≈1.517, V≈64.2)</option>
-                  <option value="n-bak4">N-BAK4 (n≈1.569, V≈55.9)</option>
-                  <option value="n-sf11">N-SF11 (n≈1.785, V≈25.7)</option>
-                  <option value="n-sf6">N-SF6 (n≈1.805, V≈25.4)</option>
-                  <option value="fused-silica">Fused silica (n≈1.458, V≈67.8)</option>
+              <select id="lens-glass">
+                <optgroup label="Real glass (Sellmeier data)">
+                  <option value="fused-silica">Fused silica · n 1.458 · V 67.8</option>
+                  <option value="n-bk7">N-BK7 · n 1.517 · V 64.2</option>
+                  <option value="n-bak4">N-BAK4 · n 1.569 · V 56.0</option>
+                  <option value="n-sf11">N-SF11 · n 1.785 · V 25.7</option>
+                  <option value="n-sf6">N-SF6 · n 1.805 · V 25.4</option>
                 </optgroup>
-                <optgroup label="Demo glass (exaggerated dispersion, for visibility)">
-                  <option value="crown">Crown glass (BK7-like)</option>
-                  <option value="flint">Flint glass (more dispersive)</option>
+                <optgroup label="Exaggerated dispersion (demo only)">
+                  <option value="crown">Demo crown · n 1.517 · V 15.0</option>
+                  <option value="flint">Demo flint · n 1.620 · V 6.5</option>
                 </optgroup>
-                <option value="custom">Custom Cauchy coefficients</option>
+                <option value="custom">Custom (Cauchy A, B)</option>
               </select>
             </label>
-            <div id="prism-custom-glass" class="field-pair" hidden>
-              <span>A / B (μm²)</span>
-              <input type="number" id="el-prism-custom-a" min="1" step="0.001" value="1.50" />
-              <input type="number" id="el-prism-custom-b" min="0" step="0.0005" value="0.0042" />
+            <div class="field-xy" id="lens-glass-custom">
+              <label>A <input type="number" id="lens-glass-a" min="1" max="4" step="0.001" /></label>
+              <label>B (µm²) <input type="number" id="lens-glass-b" min="0" max="0.2" step="0.0005" /></label>
+            </div>
+            <div class="field-pair">
+              <label for="lens-r1-num">R1, left face (mm) <em>0 = flat</em></label>
+              <input type="range" id="lens-r1" min="-500" max="500" step="5" aria-label="R1, left face (mm)" />
+              <input type="number" id="lens-r1-num" min="-500" max="500" step="5" />
+            </div>
+            <div class="field-pair">
+              <label for="lens-r2-num">R2, right face (mm) <em>0 = flat</em></label>
+              <input type="range" id="lens-r2" min="-500" max="500" step="5" aria-label="R2, right face (mm)" />
+              <input type="number" id="lens-r2-num" min="-500" max="500" step="5" />
+            </div>
+            <div class="field-pair">
+              <label for="lens-thickness-num">Center thickness (mm)</label>
+              <input type="range" id="lens-thickness" min="4" max="80" step="1" aria-label="Center thickness (mm)" />
+              <input type="number" id="lens-thickness-num" min="4" max="80" step="1" />
+            </div>
+            </div>
+            <div class="field-pair">
+              <label for="lens-height-num">Aperture (mm)</label>
+              <input type="range" id="lens-height" min="20" max="320" step="2" aria-label="Aperture (mm)" />
+              <input type="number" id="lens-height-num" min="20" max="320" step="2" />
+            </div>
+            <p class="warning" id="lens-aperture-note"></p>
+          </div>
+
+          <div id="mirror-controls">
+            <label class="field">
+              Surface
+              <select id="mirror-surface">
+                <option value="flat">Flat</option>
+                <option value="concave">Concave (spherical)</option>
+                <option value="parabolic">Concave (parabolic)</option>
+                <option value="convex">Convex (spherical)</option>
+              </select>
+            </label>
+            <div class="field-pair" id="mirror-radius-row">
+              <label for="mirror-radius-num">Radius of curvature (mm)</label>
+              <input type="range" id="mirror-radius" min="40" max="1000" step="10" aria-label="Radius of curvature (mm)" />
+              <input type="number" id="mirror-radius-num" min="40" max="1000" step="10" />
+            </div>
+            <div class="field-pair">
+              <label for="mirror-height-num">Aperture (mm)</label>
+              <input type="range" id="mirror-height" min="20" max="320" step="2" aria-label="Aperture (mm)" />
+              <input type="number" id="mirror-height-num" min="20" max="320" step="2" />
             </div>
           </div>
 
-          <p class="readout" id="el-readout"></p>
+          <div id="prism-controls">
+            <div class="field-pair">
+              <label for="prism-apex-num">Apex angle (°)</label>
+              <input type="range" id="prism-apex" min="20" max="90" step="1" aria-label="Apex angle (°)" />
+              <input type="number" id="prism-apex-num" min="20" max="90" step="1" />
+            </div>
+            <div class="field-pair">
+              <label for="prism-height-num">Face length (mm)</label>
+              <input type="range" id="prism-height" min="60" max="240" step="5" aria-label="Face length (mm)" />
+              <input type="number" id="prism-height-num" min="60" max="240" step="5" />
+            </div>
+            <label class="field">
+              Glass
+              <select id="prism-glass">
+                <optgroup label="Real glass (Sellmeier data)">
+                  <option value="fused-silica">Fused silica · n 1.458 · V 67.8</option>
+                  <option value="n-bk7">N-BK7 · n 1.517 · V 64.2</option>
+                  <option value="n-bak4">N-BAK4 · n 1.569 · V 56.0</option>
+                  <option value="n-sf11">N-SF11 · n 1.785 · V 25.7</option>
+                  <option value="n-sf6">N-SF6 · n 1.805 · V 25.4</option>
+                </optgroup>
+                <optgroup label="Exaggerated dispersion (demo only)">
+                  <option value="crown">Demo crown · n 1.517 · V 15.0</option>
+                  <option value="flint">Demo flint · n 1.620 · V 6.5</option>
+                </optgroup>
+                <option value="custom">Custom (Cauchy A, B)</option>
+              </select>
+            </label>
+            <div class="field-xy" id="prism-glass-custom">
+              <label>A <input type="number" id="prism-glass-a" min="1" max="4" step="0.001" /></label>
+              <label>B (µm²) <input type="number" id="prism-glass-b" min="0" max="0.2" step="0.0005" /></label>
+            </div>
+            <button id="prism-min-deviation" class="wide">Set to minimum deviation</button>
+          </div>
+
+          <div class="field-xy">
+            <label>x (mm) <input type="number" id="el-x" step="1" /></label>
+            <label>Height above axis (mm) <input type="number" id="el-y" step="1" /></label>
+          </div>
+            <div class="field-pair">
+              <label for="el-angle-num">Rotation (°) <em>counter-clockwise</em></label>
+              <input type="range" id="el-angle" min="-180" max="180" step="1" aria-label="Rotation (°)" />
+              <input type="number" id="el-angle-num" min="-180" max="180" step="1" />
+            </div>
         </section>
 
-        <section class="panel-section" id="image-analysis" hidden>
-          <h2>Image formation</h2>
-          <p class="readout" id="image-readout"></p>
+        <section class="panel-section" id="readout-section" hidden>
+          <h2 id="readout-title">Image formation</h2>
+          <p class="note" id="readout-note"></p>
+          <dl class="readout" id="readout"></dl>
         </section>
 
-        <section class="panel-section" id="aberration-analysis" hidden>
-          <h2>Aberration analysis</h2>
-          <p class="plot-label">Ray fan — transverse aberration vs. pupil</p>
-          <canvas id="ray-fan-canvas" width="260" height="120"></canvas>
-          <p class="plot-label">Longitudinal spherical aberration</p>
-          <canvas id="lsa-canvas" width="260" height="120"></canvas>
+        <section class="panel-section" id="aberration-section" hidden>
+          <h2>Aberrations</h2>
+          <p class="note" id="aberration-note"></p>
+          <dl class="readout" id="aberration-readout"></dl>
+          <figure id="ray-fan-figure">
+            <figcaption>Ray fan: miss distance at the paraxial image</figcaption>
+            <canvas id="ray-fan-canvas" role="img" aria-label="Ray fan plot"></canvas>
+          </figure>
+          <figure id="lsa-figure">
+            <figcaption>Longitudinal: where each ray crosses the axis</figcaption>
+            <canvas id="lsa-canvas" role="img" aria-label="Longitudinal spherical aberration plot"></canvas>
+          </figure>
+          <table class="rx-table">
+            <caption>Lens prescription</caption>
+            <thead><tr><th>Surface</th><th>Radius</th><th>Thick.</th><th>Medium</th><th>n</th></tr></thead>
+            <tbody id="rx-body"></tbody>
+          </table>
         </section>
 
-        <section class="panel-section" id="prescription-data" hidden>
-          <h2>Prescription data</h2>
-          <table class="rx-table" id="rx-table"></table>
+        <section class="panel-section" id="source-controls">
+          <h2>Light source</h2>
+          <label class="field">
+            Beam
+            <select id="source-mode">
+              <option value="point">Point source (diverging)</option>
+              <option value="parallel">Collimated beam (parallel)</option>
+            </select>
+          </label>
+            <div class="field-pair">
+              <label for="source-rays-num">Rays</label>
+              <input type="range" id="source-rays" min="1" max="41" step="2" aria-label="Rays" />
+              <input type="number" id="source-rays-num" min="1" max="41" step="2" />
+            </div>
+            <div class="field-pair" id="spread-row">
+              <label for="source-spread-num">Fan spread (°)</label>
+              <input type="range" id="source-spread" min="2" max="180" step="1" aria-label="Fan spread (°)" />
+              <input type="number" id="source-spread-num" min="2" max="180" step="1" />
+            </div>
+            <div class="field-pair" id="width-row">
+              <label for="source-width-num">Beam width (mm)</label>
+              <input type="range" id="source-width" min="4" max="400" step="2" aria-label="Beam width (mm)" />
+              <input type="number" id="source-width-num" min="4" max="400" step="2" />
+            </div>
+            <div class="field-pair" id="wavelength-row">
+              <label for="source-wavelength-num">Wavelength (nm)</label>
+              <input type="range" id="source-wavelength" min="380" max="700" step="1" aria-label="Wavelength (nm)" />
+              <input type="number" id="source-wavelength-num" min="380" max="700" step="1" />
+            </div>
+          <label class="checkbox-field">
+            <input type="checkbox" id="source-white" />
+            White light (400–700 nm)
+          </label>
+          <div class="field-xy">
+            <label>x (mm) <input type="number" id="source-x" step="1" /></label>
+            <label>Height above axis (mm) <input type="number" id="source-y" step="1" /></label>
+          </div>
+            <div class="field-pair">
+              <label for="source-angle-num">Aim (°) <em>counter-clockwise</em></label>
+              <input type="range" id="source-angle" min="-180" max="180" step="1" aria-label="Aim (°)" />
+              <input type="number" id="source-angle-num" min="-180" max="180" step="1" />
+            </div>
         </section>
 
         <details class="panel-section legend">
           <summary>How the physics works</summary>
-          <p>
-            <strong>Ideal lenses</strong> use the classic thin-lens graphical
-            construction: a ray through the optical center is never bent, so
-            every ray parallel to it must refract to cross the same point on
-            the focal plane.
-          </p>
-          <p>
-            <strong>Realistic lenses</strong> trace actual Snell's law through
-            two spherical glass surfaces, using each surface's radius of
-            curvature and the glass's refractive index — including real
-            spherical aberration (rays far from the axis focus slightly
-            differently than paraxial rays, just like a real lens).
-          </p>
-          <p>
-            <strong>Mirrors</strong> reflect with angle of incidence equal to
-            angle of reflection; curved mirrors add a focusing correction
-            equivalent to a thin lens of focal length R/2.
-          </p>
-          <p>
-            <strong>The prism</strong> refracts through two real flat glass
-            faces. Its refractive index depends on wavelength (Cauchy's
-            equation), so shorter (bluer) wavelengths bend more — the same
-            reason prisms split white light into a rainbow.
-          </p>
+          <p><strong>Ideal lenses</strong> use the textbook thin-lens construction: a ray through the center is never bent, and every ray parallel to it meets it on the focal plane.</p>
+          <p><strong>Real-glass lenses</strong> apply Snell's law at two true spherical surfaces, so spherical and chromatic aberration appear on their own. Light that hits the ground edge is absorbed.</p>
+          <p><strong>Mirrors</strong> reflect off their true curved surface. A sphere focuses edge rays short; a parabola brings a beam along its axis to one point. Hatching marks the back, which also reflects.</p>
+          <p><strong>Prisms</strong> refract at flat glass faces. The index rises toward blue, so blue bends most. Past the critical angle, light reflects inside the glass until it finds a way out.</p>
+          <p><strong>Not modeled:</strong> partial (Fresnel) reflections, absorption, polarization, and interference. Diffraction is reported as a number only. Elements should not overlap.</p>
         </details>
       </aside>
     </main>
-
-    <footer class="footer">
-      <span>Built with vanilla HTML/CSS/JS · no build step · <a href="https://github.com/" target="_blank" rel="noopener">source on GitHub</a></span>
-    </footer>
   </div>
 
   <script src="src/optics.js"></script>
+  <script src="src/scene.js"></script>
   <script src="src/render.js"></script>
   <script src="src/interaction.js"></script>
 </body>
